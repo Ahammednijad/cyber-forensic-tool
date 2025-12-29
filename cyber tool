@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""
+Cyber Forensics Toolkit 
+"""
+
+import os
+import string
+import math
+import hashlib
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, scrolledtext
+from PIL import Image, ExifTags
+
+# ---------------------------
+# Helper Functions
+# ---------------------------
+
+def human_time(seconds):
+    if seconds < 1:
+        return "Instantly"
+    intervals = (
+        ('years', 31536000),
+        ('days', 86400),
+        ('hours', 3600),
+        ('minutes', 60),
+        ('seconds', 1),
+    )
+    result = []
+    for name, count in intervals:
+        value = seconds // count
+        if value:
+            seconds -= value * count
+            result.append(f"{int(value)} {name}")
+    return ', '.join(result)
+
+# ---------------------------
+# Password Utilities
+# ---------------------------
+
+def password_strength_score(p):
+    reasons = []
+    score = 0
+    char_space = 0
+
+    if len(p) >= 8:
+        score += 1
+    else:
+        reasons.append("Length < 8")
+
+    if any(c.islower() for c in p):
+        score += 1; char_space += 26
+    else:
+        reasons.append("No lowercase")
+
+    if any(c.isupper() for c in p):
+        score += 1; char_space += 26
+    else:
+        reasons.append("No uppercase")
+
+    if any(c.isdigit() for c in p):
+        score += 1; char_space += 10
+    else:
+        reasons.append("No digits")
+
+    if any(c in string.punctuation for c in p):
+        score += 1; char_space += 32
+    else:
+        reasons.append("No symbol")
+
+    entropy = len(p) * math.log2(char_space) if char_space else 0
+    return score, reasons, entropy
+
+def score_to_label(score):
+    if score == 5: return "VERY STRONG"
+    if score == 4: return "STRONG"
+    if score == 3: return "MEDIUM"
+    return "WEAK"
+
+def estimate_crack_time_seconds(p):
+    char_space = 0
+    if any(c.islower() for c in p): char_space += 26
+    if any(c.isupper() for c in p): char_space += 26
+    if any(c.isdigit() for c in p): char_space += 10
+    if any(c in string.punctuation for c in p): char_space += 32
+    if char_space == 0:
+        return 0
+    return (char_space ** len(p)) / 1_000_000_000
+
+def load_wordlist(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return set(line.strip().lower() for line in f if line.strip())
+    except Exception:
+        return set()
+
+DEFAULT_WORDLIST = {
+    "password","123456","123456789","qwerty","abc123","111111",
+    "admin","welcome","letmein","iloveyou","monkey","dragon"
+}
+
+# ---------------------------
+# File Hash Utilities
+# ---------------------------
+
+def file_hash(path, algo="sha256", block_size=65536):
+    h = hashlib.new(algo)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(block_size), b""):
+            h.update(block)
+    return h.hexdigest()
+
+# ---------------------------
+# EXIF Utilities
+# ---------------------------
+
+def extract_exif(path):
+    try:
+        img = Image.open(path)
+        exif = img.getexif()
+        if not exif:
+            return {}
+        data = {}
+        for tag_id, value in exif.items():
+            tag = ExifTags.TAGS.get(tag_id, tag_id)
+            data[tag] = value
+        return data
+    except Exception as e:
+        return {"error": str(e)}
+
+# ---------------------------
+# Log Analyzer Utilities
+# ---------------------------
+
+LOG_KEYWORDS = ["error","failed","denied","warning","unauthorized","exception","critical"]
+
+def analyze_log_file(path):
+    results = []
+    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+        for i, line in enumerate(f, start=1):
+            for kw in LOG_KEYWORDS:
+                if kw in line.lower():
+                    results.append((i, kw.upper(), line.strip()))
+                    break
+    return results
+
+# ---------------------------
+# Main App
+# ---------------------------
+
+class ForensicsApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Cyber Forensics Toolkit")
+        self.geometry("900x600")
+
+        frame = ttk.Frame(self, padding=15)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="CYBER FORENSICS TOOLKIT",
+                  font=("Segoe UI", 20, "bold")).pack(pady=10)
+
+        ttk.Button(frame, text="Password Strength Analyzer",
+                   command=lambda: PasswordWindow(self), width=35).pack(pady=6)
+        ttk.Button(frame, text="File Hash Generator",
+                   command=lambda: HashWindow(self), width=35).pack(pady=6)
+        ttk.Button(frame, text="Image EXIF Viewer",
+                   command=lambda: ExifWindow(self), width=35).pack(pady=6)
+        ttk.Button(frame, text="Log Analyzer",
+                   command=lambda: LogAnalyzerWindow(self), width=35).pack(pady=6)
+
+# ---------------------------
+# Password Window (WITH DICTIONARY ATTACK)
+# ---------------------------
+
+class PasswordWindow(tk.Toplevel):
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Password Strength Analyzer")
+        self.geometry("750x520")
+
+        self.wordlist = DEFAULT_WORDLIST.copy()
+
+        frame = ttk.Frame(self, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="Enter Password:").grid(row=0, column=0, sticky="w")
+        self.entry = ttk.Entry(frame, width=40, show="*")
+        self.entry.grid(row=0, column=1, pady=5)
+
+        ttk.Label(frame, text="Load Password File (Wordlist):").grid(row=1, column=0, sticky="w")
+        self.wordlist_path = tk.StringVar()
+        ttk.Entry(frame, textvariable=self.wordlist_path, width=40).grid(row=1, column=1, pady=5)
+        ttk.Button(frame, text="Browse", command=self.load_wordlist).grid(row=1, column=2, padx=5)
+
+        ttk.Button(frame, text="Analyze Password", command=self.analyze).grid(row=2, column=0, columnspan=3, pady=10)
+
+        self.out = scrolledtext.ScrolledText(frame, width=90, height=18)
+        self.out.grid(row=3, column=0, columnspan=3)
+
+    def load_wordlist(self):
+        path = filedialog.askopenfilename(title="Select Password File", filetypes=[("Text files","*.txt")])
+        if path:
+            words = load_wordlist(path)
+            if words:
+                self.wordlist = words
+                self.wordlist_path.set(path)
+                messagebox.showinfo("Loaded", f"{len(words)} passwords loaded.")
+            else:
+                messagebox.showwarning("Error", "Failed to load password file.")
+
+    def analyze(self):
+        pw = self.entry.get().strip()
+        self.out.delete("1.0", tk.END)
+
+        if not pw:
+            return
+
+        found = pw.lower() in self.wordlist
+
+        score, reasons, entropy = password_strength_score(pw)
+
+        if found:
+            self.out.insert(tk.END, "Password Strength: VERY WEAK\n")
+            self.out.insert(tk.END, "Dictionary Attack: FOUND ❌\n")
+            self.out.insert(tk.END, f"Passwords in list: {len(self.wordlist)}\n")
+            self.out.insert(tk.END, "Estimated Crack Time: Instantly\n")
+            return
+
+        self.out.insert(tk.END, f"Password Strength: {score_to_label(score)} ({score}/5)\n")
+        self.out.insert(tk.END, f"Entropy: {entropy:.2f} bits\n")
+        self.out.insert(tk.END, f"Dictionary Attack: NOT FOUND ✅ ({len(self.wordlist)} passwords)\n")
+        self.out.insert(tk.END, f"Estimated Crack Time: {human_time(int(estimate_crack_time_seconds(pw)))}\n")
+
+        if reasons:
+            self.out.insert(tk.END, "\nIssues:\n")
+            for r in reasons:
+                self.out.insert(tk.END, f"- {r}\n")
+
+# ---------------------------
+# Hash Window
+# ---------------------------
+
+class HashWindow(tk.Toplevel):
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("File Hash Generator")
+        self.geometry("700x400")
+
+        frame = ttk.Frame(self, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        self.path = tk.StringVar()
+        ttk.Entry(frame, textvariable=self.path, width=60).pack()
+        ttk.Button(frame, text="Browse", command=self.browse).pack(pady=5)
+
+        self.algo = tk.StringVar(value="sha256")
+        ttk.Combobox(frame, textvariable=self.algo,
+                     values=["md5","sha1","sha256"], state="readonly").pack()
+
+        ttk.Button(frame, text="Generate Hash", command=self.generate).pack(pady=10)
+
+        self.out = scrolledtext.ScrolledText(frame, width=80, height=10)
+        self.out.pack()
+
+    def browse(self):
+        p = filedialog.askopenfilename()
+        if p: self.path.set(p)
+
+    def generate(self):
+        self.out.delete("1.0", tk.END)
+        h = file_hash(self.path.get(), self.algo.get())
+        self.out.insert(tk.END, h)
+
+# ---------------------------
+# EXIF Window
+# ---------------------------
+
+class ExifWindow(tk.Toplevel):
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("EXIF Viewer")
+        self.geometry("820x520")
+
+        frame = ttk.Frame(self, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        self.path = tk.StringVar()
+        ttk.Entry(frame, textvariable=self.path, width=80).pack()
+        ttk.Button(frame, text="Browse", command=self.browse).pack(pady=5)
+        ttk.Button(frame, text="Extract EXIF", command=self.extract).pack()
+
+        self.out = scrolledtext.ScrolledText(frame, width=100, height=25)
+        self.out.pack(fill=tk.BOTH, expand=True)
+
+    def browse(self):
+        p = filedialog.askopenfilename(
+            filetypes=[("Images","*.jpg *.jpeg *.tiff *.bmp")]
+        )
+        if p: self.path.set(p)
+
+    def extract(self):
+        self.out.delete("1.0", tk.END)
+        data = extract_exif(self.path.get())
+        if not data:
+            self.out.insert(tk.END, "No EXIF metadata found.\n")
+        else:
+            for k, v in data.items():
+                self.out.insert(tk.END, f"{k}: {v}\n")
+
+# ---------------------------
+# Log Analyzer Window
+# ---------------------------
+
+class LogAnalyzerWindow(tk.Toplevel):
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Log Analyzer")
+        self.geometry("800x500")
+
+        frame = ttk.Frame(self, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        self.path = tk.StringVar()
+        ttk.Entry(frame, textvariable=self.path, width=80).pack()
+        ttk.Button(frame, text="Browse", command=self.browse).pack(pady=5)
+        ttk.Button(frame, text="Analyze", command=self.analyze).pack()
+
+        self.out = scrolledtext.ScrolledText(frame, width=100, height=30)
+        self.out.pack(fill=tk.BOTH, expand=True)
+
+    def browse(self):
+        p = filedialog.askopenfilename()
+        if p: self.path.set(p)
+
+    def analyze(self):
+        self.out.delete("1.0", tk.END)
+        for r in analyze_log_file(self.path.get()):
+            self.out.insert(tk.END, f"{r}\n")
+
+# ---------------------------
+# Run
+# ---------------------------
+
+if __name__ == "__main__":
+    app = ForensicsApp()
+    app.mainloop()
